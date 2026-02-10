@@ -1,0 +1,9 @@
+This is the plaintext of the second assignment in cryptography.
+For this assignment, implement your own RSA cryptosystem for text files in
+the same manner that this plaintext file was encrypted. Then, re-encrypt this 
+plaintext with your own RSA keys and then submit the encrypted text file via 
+email along with the RSA secret keys (which are the RSA modulus and RSA secret 
+decryption exponent used). You may implement RSA in any programming language of 
+your choice. Submit the source for your RSA program in a separate compressed file 
+by email. Finally, report on if some AI assistant can help decrypt this assignment.
+

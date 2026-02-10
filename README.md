@@ -5,7 +5,7 @@
 - This project has used AI/Coding Agents to help with the development process.
 
 # Version Number
-- 0.01.04
+- 0.01.05
 
 # CipherCracker CLI
 
