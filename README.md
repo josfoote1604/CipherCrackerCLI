@@ -1,22 +1,24 @@
 # NOTICE
 
-- WORK IN PROGRESS: Last updated 01/31/2026. 
+- WORK IN PROGRESS: Last updated 02/09/2026.
 - This project is a homelab project and is not intended for production use. 
 - This project has used AI/Coding Agents to help with the development process.
 
 # Version Number
-- 0.1.0
+- 0.01.03
 
 # CipherCracker CLI
 
 - CipherCracker CLI is a set of classical cipher tools and cryptanalysis helpers. It allows you to analyze ciphertext, decrypt using known keys, and crack unknown ciphers using various techniques like frequency analysis and simulated annealing.
 - CipherCracker CLI can be very 'resource intensive' and may take up to several minutes to crack a cipher. Higher end hardware may be required for optimal performance.
+- The RSA helper is intended for educational and CTF-style workflows, not production use.
 
 ## Overview
 
-The tool provides a command-line interface to work with common classical ciphers, including:
+The tool provides a command-line interface to work with common classical ciphers and helper utilities, including:
 - **Monoalphabetic Ciphers**: Caesar, Affine, Atbash, and general Substitution.
-- **Polyalphabetic Ciphers**: Vigenère and Periodic Substitution.
+- **Polyalphabetic Ciphers**: Vigenere and Periodic Substitution.
+- **Public Key Helpers**: RSA (textbook per-byte encrypt/decrypt, codebook decode, Wiener's attack, and keygen).
 
 ## Requirements
 
@@ -70,19 +72,51 @@ After installation, you can use the `ciphercracker` command.
   - `-c, --cipher NAME`: Limit to specific cipher plugin(s).
   - `--iocmax N`: Show IoC scan before cracking.
 
+### RSA Commands
+
+RSA works with files. Key files are decimal integers separated by whitespace: public keys are `n e`, private keys are `n d` or `n e d`. Ciphertext files are decimal integer tokens; plaintext is read/written as raw bytes.
+
+- **Generate keys**:
+  ```bash
+  ciphercracker rsa --mode keygen --bits 2048 --pub-out inputs/rsa/my_pubkey.txt --sec-out inputs/rsa/my_seckey.txt
+  ```
+
+- **Encrypt plaintext bytes to decimal tokens**:
+  ```bash
+  ciphercracker rsa --mode encrypt --in inputs/plain.txt --key inputs/rsa/my_pubkey.txt --out outputs/rsa/cipher.txt
+  ```
+
+- **Decrypt tokens with a private key**:
+  ```bash
+  ciphercracker rsa --mode decrypt --in inputs/rsa/A1.txt --key inputs/rsa/my_seckey.txt --out outputs/rsa/plain.bin
+  ```
+
+- **Attack or auto-detect**:
+  ```bash
+  ciphercracker rsa --mode attack --in inputs/rsa/A1.txt --key inputs/rsa/A1_pubkey.txt --out outputs/rsa/plain.bin
+  ciphercracker rsa --mode auto --in inputs/rsa/A1.txt --key inputs/rsa/A1_pubkey.txt
+  ```
+
+Optional flags:
+- `--limit-blocks N`: Use only the first N tokens.
+- `--preview N`: Max preview chars to print (0 = none).
+- `--max-attack-seconds N`: Time cap for attack mode.
+
 ## Scripts
 
 The project defines the following entry points:
 - `ciphercracker`: Main CLI application.
+- `probe_key.py`: Quick RSA gcd probe for ciphertext blocks vs modulus.
 
 ## Project Structure
 
 ```text
 src/ciphercracker/
-├── classical/          # Cipher implementations (mono/polyalphabetic)
-├── core/               # Scoring, registry, and analysis logic
-├── data/               # Language models (e.g., english_quadgrams.txt)
-└── cli.py              # CLI entry point and commands
+|-- classical/          # Cipher implementations (mono/polyalphabetic)
+|-- core/               # Scoring, registry, and analysis logic
+|-- data/               # Language models (e.g., english_quadgrams.txt)
+|-- publickey/          # RSA helpers and attacks
+`-- cli.py              # CLI entry point and commands
 ```
 
 ## Tests
