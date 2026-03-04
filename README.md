@@ -1,11 +1,11 @@
 # NOTICE
 
-- WORK IN PROGRESS: Last updated 02/09/2026.
+- WORK IN PROGRESS: Last updated 03/03/2026.
 - This project is a homelab project and is not intended for production use. 
 - This project has used AI/Coding Agents to help with the development process.
 
 # Version Number
-- 0.01.06
+- 0.01.1
 
 # CipherCracker CLI
 
@@ -29,7 +29,7 @@ The tool provides a command-line interface to work with common classical ciphers
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/josfoote1604/CipherCrackerCLI
+   git clone <repository-url>
    cd CipherCrackerCLI
    ```
 
@@ -88,12 +88,12 @@ RSA works with files. Key files are decimal integers separated by whitespace: pu
 
 - **Decrypt tokens with a private key**:
   ```bash
-  ciphercracker rsa --mode decrypt --in inputs/rsa/A1.txt --key inputs/rsa/my_seckey.txt --out outputs/rsa/plain.txt
+  ciphercracker rsa --mode decrypt --in inputs/rsa/A1.txt --key inputs/rsa/my_seckey.txt --out outputs/rsa/plain.bin
   ```
 
 - **Attack or auto-detect**:
   ```bash
-  ciphercracker rsa --mode attack --in inputs/rsa/A1.txt --key inputs/rsa/A1_pubkey.txt --out outputs/rsa/plain.txt
+  ciphercracker rsa --mode attack --in inputs/rsa/A1.txt --key inputs/rsa/A1_pubkey.txt --out outputs/rsa/plain.bin
   ciphercracker rsa --mode auto --in inputs/rsa/A1.txt --key inputs/rsa/A1_pubkey.txt
   ```
 
