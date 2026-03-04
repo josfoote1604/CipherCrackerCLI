@@ -78,7 +78,8 @@ def _effective_score(r) -> float:
 
 @app.command()
 def crack(
-    text: str = typer.Argument(...),
+    text: Optional[str] = typer.Argument(None),
+    inp: Optional[Path] = typer.Option(None, "--in", "-i", help="Path to ciphertext file."),
     top: int = typer.Option(5, "--top", "-t"),
     cipher: Optional[List[str]] = typer.Option(
         None,
@@ -89,6 +90,14 @@ def crack(
     iocmax: int = typer.Option(0, "--iocmax", help="If >0, show IoC scan up to this key length."),
 ):
     _ensure_classical_registered()
+
+    if inp is not None:
+        if not inp.is_file():
+            raise typer.BadParameter(f"Input file not found: {inp}")
+        text = inp.read_text(encoding="utf-8", errors="ignore")
+
+    if text is None:
+        raise typer.BadParameter("Provide TEXT argument or --in file.")
 
     # Normalize include set safely even if Typer gives a string for some reason
     if cipher is None:

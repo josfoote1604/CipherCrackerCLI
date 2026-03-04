@@ -121,6 +121,39 @@ def _kasiski_factor_votes(
                         votes[f] += 1.0 / max(1.0, math.log(2.0 + d))
     return dict(votes)
 
+def _map_symbols_to_az(ciphertext: str) -> tuple[str, dict[str, str]] | tuple[None, None]:
+    """
+    Map an arbitrary "symbol alphabet" (Gold-Bug style) to A..Z so we can reuse
+    the existing mono/periodic substitution solver machinery.
+
+    - Maps ALL non-whitespace characters (including digits/punct AND letters like a/b/c)
+      to uppercase A..Z in first-seen order.
+    - Leaves whitespace untouched (spaces/newlines/tabs) to preserve word boundaries.
+    - If > 26 unique symbols exist, returns (None, None).
+    """
+    symbols: list[str] = []
+    seen = set()
+
+    for ch in ciphertext:
+        if ch.isspace():
+            continue
+        if ch not in seen:
+            seen.add(ch)
+            symbols.append(ch)
+            if len(symbols) > 26:
+                return None, None
+
+    mapping = {sym: chr(65 + i) for i, sym in enumerate(symbols)}
+
+    mapped_chars: list[str] = []
+    for ch in ciphertext:
+        if ch.isspace():
+            mapped_chars.append(ch)
+        else:
+            mapped_chars.append(mapping[ch])
+
+    return "".join(mapped_chars), mapping
+
 
 def _rank_periods(ct: str, *, max_period: int = 6, top_n: int = 4) -> list[int]:
     """
@@ -173,19 +206,52 @@ def _rank_periods(ct: str, *, max_period: int = 6, top_n: int = 4) -> list[int]:
 
 def _should_try(ct: str) -> bool:
     """
-    Only try periodic substitution when there is a credible periodicity signal.
-    Now uses BOTH:
+    Try periodic substitution when there is a credible periodicity signal.
+    ALSO allow Gold-Bug style symbol mono-substitution by mapping symbols->A..Z.
+
+    Periodic-sub check uses BOTH:
       - IoC bump among periods 2..6
       - Kasiski vote strength among periods 2..6
+
+    Symbol-sub check:
+      - alpha_ratio low (not mostly A-Z)
+      - <= 26 unique non-whitespace symbols
+      - enough length to score with quadgrams
+      - high printable-ish content
     """
     az = normalize_az(ct)
     n = len(az)
 
-    if n < 70:
+    info = analyze_text(ct)
+    alpha_ratio = float(info.get("alpha_ratio", 0.0))
+
+    # --- NEW: symbol-mono-sub (Gold-Bug style) fast allow ---
+    if alpha_ratio < 0.70:
+        # Count unique non-whitespace symbols
+        uniq = []
+        seen = set()
+        nonspace = 0
+        for ch in ct:
+            if ch.isspace():
+                continue
+            nonspace += 1
+            if ch not in seen:
+                seen.add(ch)
+                uniq.append(ch)
+                if len(uniq) > 26:
+                    break
+
+        # Heuristics: enough material, small symbol alphabet
+        # (Gold-Bug usually ~20-25 symbols, very printable)
+        if nonspace >= 90 and 1 <= len(uniq) <= 26:
+            # If it's very unprintable, don't bother.
+            # analyze_text() doesn't expose printable ratio, so just require it's not empty-ish.
+            return True
+
         return False
 
-    info = analyze_text(ct)
-    if info.get("alpha_ratio", 0.0) < 0.70:
+    # --- Existing periodic-sub gating (letters) ---
+    if n < 70:
         return False
 
     scan = ioc_scan(ct, max_len=6)
@@ -194,7 +260,6 @@ def _should_try(ct: str) -> bool:
     scan_map = {k: v for k, v in scan}
     ioc1 = scan_map.get(1, 0.0)
 
-    # IoC bump check (periods 2..6)
     best_k = None
     best_val = float("-inf")
     min_col_len = 15
@@ -211,16 +276,12 @@ def _should_try(ct: str) -> bool:
 
     ioc_bump = (best_val - ioc1) if best_k is not None else 0.0
 
-    # Kasiski votes
     kas = _kasiski_factor_votes(az, max_period=6)
     kas_best = max(kas.values()) if kas else 0.0
 
-    # Thresholds tuned for 2..6 focus
-    # (allow either signal to justify trying)
     ioc_ok = (best_val >= 0.058) and (ioc_bump >= 0.007)
-    kas_ok = kas_best >= 0.55  # “some” repeats voting consistently
+    kas_ok = kas_best >= 0.55
 
-    # for very short-ish ciphertexts, be more conservative
     if n < 120:
         ioc_ok = (best_val >= 0.058) and (ioc_bump >= 0.010)
         kas_ok = kas_best >= 0.75
@@ -1323,30 +1384,126 @@ class PeriodicSubstitutionCipher:
         raise ValueError("Use crack() for periodic substitution. (Known-key mode not implemented yet.)")
 
     def crack(self, ciphertext: str) -> list[SolveResult]:
+        info = analyze_text(ciphertext)
+        alpha_ratio = float(info.get("alpha_ratio", 0.0))
+
+        # ---------------------------------------------------------------------
+        # NEW: Symbol mono-substitution path (Gold-Bug style)
+        # ---------------------------------------------------------------------
+        if alpha_ratio < 0.70:
+            mapped, sym_map = _map_symbols_to_az(ciphertext)
+            if mapped is not None and sym_map is not None:
+                # Solve as mono-sub => period=1
+                # Use short/medium budget; your text is ~200 chars, plenty for quadgrams
+                az_len = len(normalize_az(mapped))
+                max_seconds = 45.0 if az_len < 220 else 70.0
+                restarts = 90 if max_seconds <= 45.0 else 140
+                steps = 45000 if max_seconds <= 45.0 else 80000
+
+                out = crack_periodic_substitution_global(
+                    mapped,
+                    period=1,
+                    restarts=restarts,
+                    steps=steps,
+                    max_seconds=max_seconds,
+                    auto_calibrate_temps=True,
+                    temp_start=12.0,
+                    temp_end=0.2,
+                    verbose=True,
+                    enable_word_repair=True,
+                    word_repair_lam=0.35,
+                    word_repair_passes=3,
+                    word_repair_swaps_per_alpha=400,
+                    log_level=1,
+                    log_best_stride_steps=3000,
+                    log_best_min_delta=1.0,
+                    log_best_max_per_restart=10,
+                )
+
+                if out is None:
+                    return [
+                        SolveResult(
+                            cipher_name=self.name,
+                            plaintext="",
+                            key=None,
+                            score=float("-inf"),
+                            confidence=0.0,
+                            notes="Symbol-sub mapping detected but solver produced no result.",
+                            meta={"mode": "symbol_mono_sub", "symbol_alphabet": len(sym_map)},
+                        )
+                    ]
+
+                obj_letters, maps, pt, report_fit = out
+                wb = word_bonus(pt)
+                el = english_likeness_score(pt)
+
+                label = _reliability_label(english_like=el, wb=wb, alpha_len=az_len)
+                notice = _reliability_notice(label)
+
+                conf = max(0.0, min(1.0, (el - 20.0) / 80.0))
+                if label == "medium":
+                    conf = min(conf, 0.85)
+                elif label == "low":
+                    conf = min(conf, 0.60)
+
+                # Include BOTH the solved map (A..Z) and the symbol->A..Z mapping
+                # so you can reproduce/debug if needed.
+                key_str = " | ".join("".join(m) for m in maps)
+                sym_pairs = ",".join(f"{repr(k)}->{v}" for k, v in sym_map.items())
+
+                notes = (
+                    "Detected symbol mono-substitution (Gold-Bug style). "
+                    "Mapped unique symbols->A..Z, solved as period=1 mono-sub via annealing + polish/repair; "
+                    f"reliability={label}. {notice}"
+                )
+
+                return [
+                    SolveResult(
+                        cipher_name=self.name,
+                        plaintext=pt,
+                        key=key_str,
+                        score=float(report_fit),
+                        confidence=float(conf),
+                        notes=notes,
+                        meta={
+                            "period": 1,
+                            "mode": "symbol_mono_sub",
+                            "symbol_alphabet": int(len(sym_map)),
+                            "symbol_to_az": sym_pairs,
+                            "fitness": "quadgram" if get_quadgram_scorer() else "fallback",
+                            "objective_letters": float(obj_letters),
+                            "report_fitness": float(report_fit),
+                            "english_likeness": float(el),
+                            "word_bonus": float(wb),
+                            "reliability": label,
+                        },
+                    )
+                ]
+
+            # If mapping failed (too many symbols), fall through to normal behavior below.
+
+        # ---------------------------------------------------------------------
+        # Existing periodic-substitution behavior (periods 2..6)
+        # ---------------------------------------------------------------------
         az_len = len(normalize_az(ciphertext))
 
-        # Focus: periods 2..6 only (master these first)
         periods = _rank_periods(ciphertext, max_period=6, top_n=4)
 
-        # time budgets (tuned for your CLI use)
         total_seconds = 180.0
         if az_len < 160:
             total_seconds = 35.0
         elif az_len < 220:
             total_seconds = 70.0
 
-        # prefer p=3 early if present (common)
         if 3 in periods:
             periods = [3] + [p for p in periods if p != 3]
 
-        # For shorter texts, keep candidate count small to avoid overfitting selection.
         if az_len < 220:
-            periods = [p for p in periods if 2 <= p <= 6][:3]  # often [3,2,4]
+            periods = [p for p in periods if 2 <= p <= 6][:3]
 
         if not periods:
             periods = [3]
 
-        # budget split: more to first
         if len(periods) == 1:
             budgets = [total_seconds]
         else:
@@ -1356,7 +1513,6 @@ class PeriodicSubstitutionCipher:
 
         best: Optional[tuple[float, list[list[str]], str, int, float]] = None
         best_key: Optional[tuple[float, float, float, float]] = None
-        # best_key = (selection_score, wb, report_fit, obj_letters)
 
         base_steps_35s = 30000
         base_restarts_35s = 60
@@ -1403,6 +1559,7 @@ class PeriodicSubstitutionCipher:
                 el3 = english_likeness_score(pt)
                 if el3 >= 70.0 and wb >= 6.0:
                     break
+
         if best is None:
             alpha = sum(ch.isalpha() for ch in ciphertext)
             return [
