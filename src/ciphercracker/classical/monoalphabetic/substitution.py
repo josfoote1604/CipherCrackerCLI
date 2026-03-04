@@ -11,19 +11,56 @@ from ciphercracker.core.features import analyze_text
 from ciphercracker.core.registry import register_plugin
 from ciphercracker.core.results import SolveResult
 from ciphercracker.core.scoring import (
+    english_likeness_score,
     get_quadgram_scorer,
     quadgram_score,
-    english_likeness_score,
     word_bonus,
 )
 from ciphercracker.core.utils import normalize_az
-from ciphercracker.classical.common import parse_substitution_key, ALPHABET
+from ciphercracker.classical.common import ALPHABET, parse_substitution_key
 
 _ENGLISH_FREQ_ORDER = "ETAOINSHRDLCUMWFGYPBVKJXQZ"
 _WORD_RE = re.compile(r"[A-Z]+")
 
-# Only consult tie-break inside a "near" band of primary scores (quadgrams are noisy on short text)
-_PRIMARY_NEAR = 20.0  # tune: start 15–30 depending on your quadgram scale/logs
+# Only consult tie-break ordering inside a "near" band of primary scores.
+# Quadgram scores can be noisy on short text, so allow a wider band.
+_PRIMARY_NEAR = 80.0
+
+# Optional debug prints (kept off by default)
+_DEBUG = False
+
+
+def _map_symbols_to_az(ciphertext: str) -> tuple[str, dict[str, str]] | tuple[None, None]:
+    """
+    Map an arbitrary symbol alphabet (digits/punct/letters like a/b/c, etc.)
+    to A..Z so we can reuse the existing mono-sub annealer.
+
+    - Maps ALL non-whitespace chars to A..Z in first-seen order.
+    - Leaves whitespace unchanged.
+    - If > 26 unique symbols, returns (None, None).
+    """
+    symbols: list[str] = []
+    seen = set()
+
+    for ch in ciphertext:
+        if ch.isspace():
+            continue
+        if ch not in seen:
+            seen.add(ch)
+            symbols.append(ch)
+            if len(symbols) > 26:
+                return None, None
+
+    mapping = {sym: chr(65 + i) for i, sym in enumerate(symbols)}
+
+    out = []
+    for ch in ciphertext:
+        if ch.isspace():
+            out.append(ch)
+        else:
+            out.append(mapping[ch])
+
+    return "".join(out), mapping
 
 
 def _sort_near_band(
@@ -105,6 +142,7 @@ def _wordbreak_score_token(token: str) -> float:
     if L == 0:
         return 0.0
 
+    # Penalties tuned for "no spaces" ciphertexts.
     unk_char_pen = -2.8
     boundary_pen = -1.1
 
@@ -128,20 +166,42 @@ def _wordbreak_score_token(token: str) -> float:
 
 def _wordbreak_score_text(fulltext: str) -> float:
     """
-    Aggregate wordbreak score across tokens.
-    Hard-clamped (tie-break only).
+    Aggregate word-break score over all A-Z tokens.
+    Important: for short texts we keep this largely UN-normalized so it has enough
+    dynamic range to actually separate near-equal quadgram solutions.
     """
     tokens = _extract_letter_tokens(fulltext)
     if not tokens:
         return 0.0
 
     raw = 0.0
-    for t in tokens:
-        if 4 <= len(t) <= 28:
-            raw += _wordbreak_score_token(t)
+    total_chars = 0
 
-    raw = max(-250.0, min(250.0, raw))
-    return raw
+    for t in tokens:
+        if len(t) >= 4:
+            raw += _wordbreak_score_token(t)
+            total_chars += len(t)
+
+    if total_chars == 0:
+        return 0.0
+
+    # For short texts, do NOT divide by length (that collapses differences too much).
+    if total_chars < 260:
+        score = raw
+        # clamp to keep tie-break bounded but still expressive
+        if score < -1200.0:
+            score = -1200.0
+        elif score > 1200.0:
+            score = 1200.0
+        return score
+
+    # For longer texts, normalize so the tie-break doesn't dominate.
+    score = raw / total_chars
+    if score < -25.0:
+        score = -25.0
+    elif score > 25.0:
+        score = 25.0
+    return score
 
 
 # ----------------------------
@@ -150,7 +210,30 @@ def _wordbreak_score_text(fulltext: str) -> float:
 
 def _should_try(text: str) -> bool:
     feats = analyze_text(text)
-    return feats["alpha_ratio"] >= 0.80 and feats["length"] >= 60
+    alpha_ratio = float(feats.get("alpha_ratio", 0.0))
+    length = int(feats.get("length", 0))
+
+    # Normal mono-sub (A-Z heavy)
+    if alpha_ratio >= 0.80 and length >= 60:
+        return True
+
+    # Symbol mono-sub (Gold-Bug style): <= 26 unique non-whitespace symbols and enough material to score.
+    if length >= 60:
+        seen = set()
+        uniq = 0
+        nonspace = 0
+        for ch in text:
+            if ch.isspace():
+                continue
+            nonspace += 1
+            if ch not in seen:
+                seen.add(ch)
+                uniq += 1
+                if uniq > 26:
+                    return False
+        return nonspace >= 90 and 1 <= uniq <= 26
+
+    return False
 
 
 def _mapping_to_keystring(mapping: list[str]) -> str:
@@ -272,11 +355,11 @@ def _shorttext_final_refine(
     occ: list[list[int]],
     *,
     time_up_fn,
-    top_k_letters: int = 12,
-    max_moves: int = 18,
-    word_w: float = 0.8,
-    wb_w: float = 0.01,
-    allow_primary_drop: float = 25.0,
+    top_k_letters: int = 14,
+    max_moves: int = 80,
+    word_w: float = 0.0,
+    wb_w: float = 1.0,
+    allow_primary_drop: float = 60.0,
 ) -> tuple[float, list[str], list[str]]:
     """
     Generic final refinement for short texts:
@@ -284,8 +367,6 @@ def _shorttext_final_refine(
       - choose move that maximizes:
             eval = primary_quad + word_w * word_bonus(fulltext) + wb_w * wordbreak(fulltext)
       - keep reporting primary (quadgrams) as the solver score
-
-    This is exactly what fixes 'REAP/CRACZER/POING' style near-misses without any fixed key.
     """
     if get_quadgram_scorer() is None:
         return _score_letters_only(pt_letters), mapping, pt_letters
@@ -306,7 +387,6 @@ def _shorttext_final_refine(
         best_primary = cur_primary
         best_swap = None
 
-        # try all swaps in candidate set
         for ai in range(len(cand)):
             if time_up_fn():
                 break
@@ -323,7 +403,6 @@ def _shorttext_final_refine(
 
                 p = _score_letters_only(pt_letters)
 
-                # avoid spending time on clearly-worse basins
                 if p >= cur_primary - allow_primary_drop:
                     e = eval_state(p)
                     if e > best_eval + 1e-9:
@@ -341,7 +420,6 @@ def _shorttext_final_refine(
         if best_swap is None:
             break
 
-        # commit best swap
         i, j = best_swap
         mapping[i], mapping[j] = mapping[j], mapping[i]
         for idx in occ[i]:
@@ -726,8 +804,8 @@ def crack_substitution_anneal(
     occ = _build_occ(letters_meta)
     use_quad = get_quadgram_scorer() is not None
 
-    use_word_guidance = (n_letters < 180 and use_quad)
-    word_w = 0.6 if use_word_guidance else 0.0
+    use_word_guidance = (n_letters < 260 and use_quad)
+    word_w = 1.0 if use_word_guidance else 0.0
 
     def time_up() -> bool:
         return max_seconds is not None and (time.perf_counter() - start) >= max_seconds
@@ -829,8 +907,13 @@ def crack_substitution_anneal(
 
             if use_quad and not time_up():
                 s2, m2, pl2 = _targeted_kopt_polish(
-                    ciphertext, letters_meta, positions, cases,
-                    pl1, m1, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl1,
+                    m1,
+                    occ,
                     time_up_fn=time_up,
                     top_k_letters=10 if n_letters < 220 else 12,
                     max_moves=7 if n_letters < 220 else 6,
@@ -840,8 +923,13 @@ def crack_substitution_anneal(
 
             if use_quad and not time_up():
                 s3, m3, pl3 = _targeted_4opt_polish(
-                    ciphertext, letters_meta, positions, cases,
-                    pl2, m2, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl2,
+                    m2,
+                    occ,
                     time_up_fn=time_up,
                     top_k_letters=9 if n_letters < 220 else 11,
                     max_moves=5 if n_letters < 220 else 4,
@@ -849,17 +937,22 @@ def crack_substitution_anneal(
             else:
                 s3, m3, pl3 = s2, m2, pl2
 
-            # NEW: short-text final refinement (generic)
-            if use_quad and n_letters < 220 and not time_up():
+            # short-text final refinement (generic)
+            if use_quad and n_letters < 260 and not time_up():
                 s4, m4, pl4 = _shorttext_final_refine(
-                    ciphertext, letters_meta, positions, cases,
-                    pl3, m3, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl3,
+                    m3,
+                    occ,
                     time_up_fn=time_up,
-                    top_k_letters=12,
-                    max_moves=18,
-                    word_w=0.8,
-                    wb_w=0.01,
-                    allow_primary_drop=25.0,
+                    top_k_letters=14,
+                    max_moves=80,
+                    word_w=0.0,
+                    wb_w=1.0,
+                    allow_primary_drop=60.0,
                 )
             else:
                 s4, m4, pl4 = s3, m3, pl3
@@ -886,8 +979,13 @@ def crack_substitution_anneal(
 
             if use_quad and not time_up():
                 s2, m2, pl2 = _targeted_kopt_polish(
-                    ciphertext, letters_meta, positions, cases,
-                    pl1, m1, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl1,
+                    m1,
+                    occ,
                     time_up_fn=time_up,
                     top_k_letters=10 if n_letters < 220 else 12,
                     max_moves=7 if n_letters < 220 else 6,
@@ -897,8 +995,13 @@ def crack_substitution_anneal(
 
             if use_quad and not time_up():
                 s3, m3, pl3 = _targeted_4opt_polish(
-                    ciphertext, letters_meta, positions, cases,
-                    pl2, m2, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl2,
+                    m2,
+                    occ,
                     time_up_fn=time_up,
                     top_k_letters=9 if n_letters < 220 else 11,
                     max_moves=5 if n_letters < 220 else 4,
@@ -906,17 +1009,22 @@ def crack_substitution_anneal(
             else:
                 s3, m3, pl3 = s2, m2, pl2
 
-            # NEW: short-text final refinement (generic)
-            if use_quad and n_letters < 220 and not time_up():
+            # IMPORTANT: beam uses the SAME refine as elites
+            if use_quad and n_letters < 260 and not time_up():
                 s4, m4, pl4 = _shorttext_final_refine(
-                    ciphertext, letters_meta, positions, cases,
-                    pl3, m3, occ,
+                    ciphertext,
+                    letters_meta,
+                    positions,
+                    cases,
+                    pl3,
+                    m3,
+                    occ,
                     time_up_fn=time_up,
-                    top_k_letters=12,
-                    max_moves=18,
-                    word_w=0.8,
-                    wb_w=0.01,
-                    allow_primary_drop=25.0,
+                    top_k_letters=14,
+                    max_moves=80,
+                    word_w=0.0,
+                    wb_w=1.0,
+                    allow_primary_drop=60.0,
                 )
             else:
                 s4, m4, pl4 = s3, m3, pl3
@@ -924,6 +1032,11 @@ def crack_substitution_anneal(
             pt_full = _apply_to_fulltext(ciphertext, positions, cases, m4, letters_meta)
             tie = _wordbreak_score_text(pt_full)
             best_across.append((s4, tie, m4[:], pt_full))
+
+    if _DEBUG and best_across:
+        top = sorted(best_across, key=lambda x: x[0], reverse=True)[:8]
+        for i, (p, t, _m, pt) in enumerate(top, 1):
+            print(f"[DBG pre-sort] #{i} primary={p:.2f} tie={t:.2f} sample={pt[:70]!r}")
 
     best_across = _sort_near_band(best_across, near=_PRIMARY_NEAR)
     return [(s, m, pt) for (s, _tie, m, pt) in best_across[:5]]
@@ -950,7 +1063,22 @@ class SubstitutionCipher:
         return "".join(out)
 
     def crack(self, ciphertext: str) -> list[SolveResult]:
-        az_len = len(normalize_az(ciphertext))
+        feats = analyze_text(ciphertext)
+        alpha_ratio = float(feats.get("alpha_ratio", 0.0))
+
+        # -----------------------------
+        # symbol-alphabet support
+        # -----------------------------
+        symbol_map = None
+        work_ct = ciphertext
+
+        if alpha_ratio < 0.80:
+            mapped, sym_map = _map_symbols_to_az(ciphertext)
+            if mapped is not None and sym_map is not None:
+                work_ct = mapped
+                symbol_map = sym_map
+
+        az_len = len(normalize_az(work_ct))
 
         if az_len < 180:
             restarts = 160
@@ -972,7 +1100,7 @@ class SubstitutionCipher:
             max_seconds = 45.0
 
         found = crack_substitution_anneal(
-            ciphertext,
+            work_ct,
             restarts=restarts,
             steps=steps,
             temp_start=temp_start,
@@ -984,21 +1112,35 @@ class SubstitutionCipher:
         results: list[SolveResult] = []
         short_note = " (short text: low reliability)" if az_len < 180 else ""
 
+        sym_meta = None
+        if symbol_map is not None:
+            sym_meta = ",".join(f"{repr(k)}->{v}" for k, v in symbol_map.items())
+
         for s, mapping, pt in found:
+            notes = (
+                "Simulated annealing mono-sub (quadgram primary + elite states + targeted k-opt polish; "
+                "dict tie-break only)" + short_note
+            )
+            if symbol_map is not None:
+                notes = "Detected symbol mono-sub (mapped symbols->A..Z; solved as mono-sub). " + notes
+
+            meta = {"fitness": "quadgram" if get_quadgram_scorer() else "fallback"}
+            if sym_meta is not None:
+                meta["symbol_to_az"] = sym_meta
+                meta["symbol_alphabet"] = len(symbol_map)
+
             results.append(
                 SolveResult(
                     cipher_name=self.name,
                     plaintext=pt,
                     key=_mapping_to_keystring(mapping),
                     score=float(s),
-                    confidence=0.0,  # registry recomputes confidence
-                    notes=(
-                        "Simulated annealing mono-sub (quadgram primary + elite states + targeted k-opt polish; "
-                        "dict tie-break only)" + short_note
-                    ),
-                    meta={"fitness": "quadgram" if get_quadgram_scorer() else "fallback"},
+                    confidence=0.0,
+                    notes=notes,
+                    meta=meta,
                 )
             )
+
         return results
 
     def fingerprint(self, ciphertext: str) -> dict:

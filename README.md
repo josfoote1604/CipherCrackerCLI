@@ -1,11 +1,11 @@
 # NOTICE
 
-- WORK IN PROGRESS: Last updated 03/03/2026.
+- WORK IN PROGRESS: Last updated 03/04/2026.
 - This project is a homelab project and is not intended for production use. 
 - This project has used AI/Coding Agents to help with the development process.
 
 # Version Number
-- 0.01.1
+- 0.01.11
 
 # CipherCracker CLI
 

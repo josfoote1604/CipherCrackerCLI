@@ -14,32 +14,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 def meta_summary(meta: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Return a compact subset of meta suitable for normal CLI output.
-    Use --verbose (in CLI) to print full meta/debug.
-    """
     return {
-        # core
-        "mode": meta.get("requested_mode"),
+        "mode": meta.get("requested_mode") or meta.get("mode"),
         "operation": meta.get("operation"),
         "effective_mode": meta.get("effective_mode"),
-
-        # key + blocks
-        "key_bits": meta.get("n_bits_nominal") or meta.get("n_bits_exact"),
-        "blocks": f"{meta.get('blocks_used')}/{meta.get('blocks_total')}",
+        "key_bits": meta.get("n_bits_nominal") or meta.get("n_bits_exact") or meta.get("key_bits"),
+        "blocks": meta.get("blocks") or f"{meta.get('blocks_used')}/{meta.get('blocks_total')}",
         "d_source": meta.get("d_source"),
         "d_hint_interpretation": meta.get("d_hint_interpretation"),
-
-        # unwrap pipeline
         "ascii85_decoded": meta.get("ascii85_decoded"),
         "safer_unwrapped": meta.get("safer_unwrapped"),
         "wrapper_success": meta.get("wrapper_success"),
         "wrapper_method": meta.get("wrapper_method"),
-
-        # if present (your new flag detection)
-        "flag": meta.get("wrapper_best_flag_value"),
-
-        # output
+        "flag": meta.get("wrapper_best_flag_value") or meta.get("flag"),
         "output_bytes": meta.get("output_bytes"),
         "printable_ratio": meta.get("printable_ratio"),
         "out_requested": meta.get("out_requested"),
@@ -62,6 +49,7 @@ def _parse_key_ints(path: Path) -> List[int]:
     ints = _read_int_tokens(path)
     if len(ints) < 2:
         raise ValueError(f"Expected at least 2 integers in key file. Found {len(ints)} in {path}")
+
     return ints
 
 
@@ -180,7 +168,7 @@ def _is_text_ext(p: Optional[Path]) -> bool:
 
 
 # ============================================================
-#                 “Textbook RSA” codebook
+#                 "Textbook RSA" codebook
 # ============================================================
 
 def _build_codebook(n: int, e: int, candidate_bytes: List[int]) -> Tuple[Dict[int, int], Dict[str, Any]]:
@@ -372,6 +360,26 @@ def _tokens_preview(tokens: List[int], max_items: int = 12) -> str:
 # ============================================================
 #                     Wiener helpers
 # ============================================================
+
+def _int_to_bytes_shift(m: int) -> bytes:
+    out = bytearray()
+    while m > 0:
+        out.append(m & 0xFF)
+        m >>= 8
+    return bytes(out)  # little-endian order (LSB first)
+
+def _int_to_bytes_shift_fixed(m: int, k_mod: int) -> bytes:
+    """
+    CS241-style extraction: repeatedly mask low 8 bits and shift right by 8.
+    IMPORTANT: extract a FIXED number of bytes (k_mod) so we don't drop leading 0x00 bytes.
+    Returns little-endian order (LSB first).
+    """
+    out = bytearray()
+    tmp = m
+    for _ in range(k_mod):
+        out.append(tmp & 0xFF)
+        tmp >>= 8
+    return bytes(out)  # little-endian (LSB first)
 
 def _is_perfect_square(n: int) -> Tuple[bool, int]:
     if n < 0:
@@ -686,7 +694,7 @@ def _try_lastmile_decodes(b: bytes) -> Optional[bytes]:
 
 
 # ============================================================
-#    SaferRSA “wrapper” unwrapping (optional; uses pycryptodome)
+#    SaferRSA "wrapper" unwrapping (optional; uses pycryptodome)
 # ============================================================
 
 def _post_decode_cleanup(b: bytes) -> bytes:
@@ -831,7 +839,7 @@ def _try_wrapper_unwrap(secret: bytes, ct: bytes) -> Tuple[Optional[bytes], Dict
     def find_flag(b: bytes) -> Optional[str]:
         # bytes-regex so we don't lose data via decode(ignore)
         import re
-        m = re.search(br"(?:CTF|FLAG)\{[^}\r\n]{1,200}\}", b, flags=re.IGNORECASE)
+        m = re.search(br"(?:CTF|FLAG)\{[^}\r\n]{8,200}\}", b, flags=re.IGNORECASE)
         if not m:
             return None
         try:
@@ -871,7 +879,7 @@ def _try_wrapper_unwrap(secret: bytes, ct: bytes) -> Tuple[Optional[bytes], Dict
         if j_ok:
             score += 3.0
         if flag_ok:
-            score += 50.0  # <-- decisive
+            score += 8.0
 
         # Penalty if transform dropped a lot of bytes
         score -= 1.3 * max(0.0, 1.0 - kept_ratio)
@@ -899,14 +907,6 @@ def _try_wrapper_unwrap(secret: bytes, ct: bytes) -> Tuple[Optional[bytes], Dict
         base = _post_decode_cleanup(raw)
         base_len = max(1, len(base))
         out.append(("raw", base, 1.0))
-
-        run = _best_ascii_run(base, min_run=40)
-        if run:
-            out.append(("ascii_run", run, len(run) / base_len))
-
-        stripped = _ascii_strip(base)
-        if stripped and len(stripped) >= 40:
-            out.append(("ascii_strip", stripped, len(stripped) / base_len))
 
         for tag, vb, kr in list(out):
             if _printable_ratio(vb) >= 0.80:
@@ -1142,8 +1142,28 @@ def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
     then attempt wrapper unwrap via _try_wrapper_unwrap(secret, ct).
 
     Returns (possibly transformed bytes, meta).
+
+    PATCH: Skip ASCII85 decoding when the data is already the CS241-style
+    plaintext (high printable ratio, starts with byte 53 decimal = 0x35 = '5').
+    ASCII85 would corrupt this into garbage.
     """
     meta: Dict[str, Any] = {}
+
+    # ── PATCH ──────────────────────────────────────────────────────────────────
+    # Guard: if the bytes are already high-printable AND start with 0x35 (decimal
+    # 53, ASCII '5'), this is the CS241 LE-extracted plaintext — do NOT attempt
+    # ASCII85 decode, which would corrupt it.  The professor's hint says the
+    # result "should start with 53"; that is decimal 53 = 0x35 = '5'.
+    if (
+        len(out_bytes) >= 1
+        and out_bytes[0] == 0x35          # decimal 53 = '5'
+        and _printable_ratio(out_bytes) >= 0.90
+    ):
+        meta["ascii85_decoded"] = False
+        meta["safer_unwrapped"] = False
+        meta["skipped_ascii85_cs241_plaintext"] = True
+        return out_bytes, meta
+    # ── END PATCH ──────────────────────────────────────────────────────────────
 
     # Step 1: optional ASCII85 decode (armoring)
     decoded = _try_decode_ascii85(out_bytes)
@@ -1178,6 +1198,21 @@ def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
 
     meta["safer_unwrapped"] = False
     return out_bytes, meta
+
+
+def _extract_bytes_cs241_le(m: int, k_mod: int) -> bytes:
+    """
+    CS241-style byte extraction: mask the low 8 bits, shift right by 8, repeat.
+    Produces k_mod bytes in little-endian order (LSB first).
+    This is how the 'safer' RSA single-block assignment encodes the message.
+    """
+    out = bytearray()
+    tmp = m
+    for _ in range(k_mod):
+        out.append(tmp & 0xFF)
+        tmp >>= 8
+    return bytes(out)
+
 
 def rsa_solve_files(
     cipher_path: Path,
@@ -1248,14 +1283,18 @@ def rsa_solve_files(
         e = key_ints[1]
     elif requested_mode == "decrypt":
         n = key_ints[0]
-        if len(key_ints) >= 3:
+
+        # If hint is provided, FORCE treating key as public (n,e), ignore any extra integers.
+        if hint_path is not None:
+            if len(key_ints) < 2:
+                raise ValueError("decrypt with hint requires key file containing (n e).")
             e = key_ints[1]
-            d = key_ints[2]
+            d = None
         else:
-            # Could be (n,d) OR (n,e). If hint is present, treat as (n,e).
-            if hint_path is not None:
+            # No hint: allow (n,d) OR (n,e,d)
+            if len(key_ints) >= 3:
                 e = key_ints[1]
-                d = None
+                d = key_ints[2]
             else:
                 d = key_ints[1]
     else:
@@ -1305,6 +1344,8 @@ def rsa_solve_files(
             "out_path": wrote,
         }
 
+
+
     # Token-based modes
     all_blocks = _read_int_tokens(cipher_path)
     blocks_total = len(all_blocks)
@@ -1328,6 +1369,8 @@ def rsa_solve_files(
         hx = _parse_hint_value(hint_path, n)
         d, hint_meta = _choose_d_from_hint(n, e, hx, blocks[0])
         d_source = "hint"
+        hint_meta["__USED_HINT__"] = True
+        hint_meta["__HX_DIGITS__"] = len(str(hx))
 
     meta_base: Dict[str, Any] = {
         "requested_mode": requested_mode,
@@ -1346,10 +1389,13 @@ def rsa_solve_files(
     }
     if e is not None:
         meta_base["e_digits"] = len(str(e))
-    if requested_mode == "decrypt" and d is not None:
-        meta_base["d_digits"] = len(str(d))
+
+    if requested_mode == "decrypt":
         meta_base["d_source"] = d_source
         meta_base.update(hint_meta)
+
+    if requested_mode == "decrypt" and d is not None:
+        meta_base["d_digits"] = len(str(d))
 
     def _finish_bytes(
         out_bytes: bytes,
@@ -1377,8 +1423,8 @@ def rsa_solve_files(
         if out_path:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             if _is_text_ext(out_path):
-                # Write as text for .txt/.md outputs; drop NULs so editors don’t show “NULNULNUL…”
-                s = out_bytes.decode(encoding, errors="replace").replace("\x00", "")
+                # Write decoded text as-is; let replacement chars show if needed.
+                s = out_bytes.decode(encoding, errors="replace")
                 out_path.write_text(s, encoding=encoding, errors="ignore")
             else:
                 out_path.write_bytes(out_bytes)
@@ -1412,29 +1458,136 @@ def rsa_solve_files(
         tb_meta.update({"operation": "decrypt_byte_tokens"})
         return out_bytes, tb_meta
 
+    def _single_block_best_pipeline(block_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
+        """
+        For a single RSA block, attempt:
+          - PKCS#1 v1.5 unpad (if present)
+          - best view scoring (raw/lstrip/rev + ascii_strip/ascii_run)
+          - SaferRSA/ASCII85 unwrap
+        Return best candidate bytes + meta.
+        """
+        meta: Dict[str, Any] = {}
+
+        # 1) PKCS unpad (if applicable)
+        unp = _pkcs1_v15_unpad(block_bytes)
+        if unp is not None:
+            meta["pkcs_v15_used_single"] = True
+            working = unp
+        else:
+            meta["pkcs_v15_used_single"] = False
+            working = block_bytes
+
+        # 2) choose best "view" for readability
+        best_view_bytes, view_meta = _best_single_block_result(working)
+        meta.update(view_meta)
+
+        # 3) wrapper / armor decode (ASCII85 + SaferRSA)
+        post_bytes, post_meta = _postprocess_safer_rsa(best_view_bytes)
+        meta.update(post_meta)
+
+        final_bytes = post_bytes
+        meta["single_score"] = round(_score_englishish(final_bytes), 4)
+        return final_bytes, meta
+
     def run_decrypt_blocks(d_val: int, d_from: str = "file") -> Tuple[bytes, Dict[str, Any]]:
         ms: List[int] = [pow(c, d_val, n) for c in blocks]
+
+        # -----------------------------------------------------------------------
+        # Single RSA block path
+        # -----------------------------------------------------------------------
+        if len(ms) == 1:
+            be = ms[0].to_bytes(k_mod, "big")
+            rev = be[::-1]
+
+            # Professor hint: "should start with 53 (decimal); if not, flip it"
+            # Decimal 53 = 0x35 = ASCII '5'.
+            # Note: this is decimal 53, NOT hex 0x53.
+            hinted_first = be if be[:1] == b"\x35" else rev
+
+            # ── PATCH: CS241 little-endian extraction ──────────────────────────
+            # The 'safer' RSA assignment encodes the message by masking the low
+            # 8 bits and shifting right by 8 repeatedly (CS241-style), which
+            # yields the bytes in little-endian order.
+            le_raw = _extract_bytes_cs241_le(ms[0], k_mod)
+            le_stripped = le_raw.rstrip(b"\x00")
+
+            # Fast path: if LE extraction starts with decimal 53 (= 0x35 = '5')
+            # AND is already high-printable, this IS the plaintext.  Return it
+            # immediately without running the pipeline, which would otherwise
+            # corrupt it via a spurious ASCII85 decode.
+            if (
+                le_stripped
+                and le_stripped[0] == 53          # decimal 53 = 0x35 = ASCII '5'
+                and _printable_ratio(le_stripped) >= 0.90
+            ):
+                extra: Dict[str, Any] = {
+                    "operation": "decrypt_blocks",
+                    "used_d_from": d_from,
+                    "single_block_strategy": "le_cs241_fast_path",
+                    "chosen_variant": "le_cs241",
+                    "starts_with_0x35_le": True,
+                    "ascii85_decoded": False,
+                    "safer_unwrapped": False,
+                    "skipped_ascii85_cs241_plaintext": True,
+                    "single_score": round(_score_englishish(le_stripped), 4),
+                }
+                return le_stripped, extra
+            # ── END PATCH ──────────────────────────────────────────────────────
+
+            candidates: List[Tuple[str, bytes]] = [
+                ("big", be),
+                ("rev", rev),
+                ("hinted", hinted_first),
+                ("le_cs241", le_stripped),
+            ]
+
+            best_bytes: Optional[bytes] = None
+            best_meta: Dict[str, Any] = {}
+            best_score = -1e18
+            best_tag = "unknown"
+
+            for tag, cand in candidates:
+                if not cand:
+                    continue
+                out_c, meta_c = _single_block_best_pipeline(cand)
+                sc = float(meta_c.get("single_score", -1e18))
+                if sc > best_score:
+                    best_score = sc
+                    best_bytes = out_c
+                    best_meta = meta_c
+                    best_tag = tag
+
+            assert best_bytes is not None
+
+            extra = {
+                "operation": "decrypt_blocks",
+                "used_d_from": d_from,
+                "single_block_strategy": "be_vs_reversed_vs_le_cs241_then_pipeline",
+                "chosen_variant": best_tag,
+                "starts_with_0x35_be": bool(be[:1] == b"\x35"),
+                "starts_with_0x35_rev": bool(rev[:1] == b"\x35"),
+                "starts_with_0x35_le": bool(le_stripped[:1] == b"\x35") if le_stripped else False,
+            }
+            extra.update(best_meta)
+            return best_bytes, extra
+
+        # -----------------------------------------------------------------------
+        # Multi-block path (unchanged)
+        # -----------------------------------------------------------------------
         raw_blocks: List[bytes] = [m.to_bytes(k_mod, "big") for m in ms]
         out_bytes, pkcs_meta = _maybe_unpad_pkcs(raw_blocks)
 
-        # Single-block, no PKCS padding: choose best view/strip/run across views
-        if not pkcs_meta.get("pkcs_v15_used") and len(raw_blocks) == 1:
-            best_bytes, view_meta = _best_single_block_result(raw_blocks[0])
-            pkcs_meta.update(view_meta)
-            out_bytes = best_bytes
-
-        # If the best bytes are ASCII85 -> SaferRSA envelope, unwrap if it becomes clear text
         safer_bytes, safer_meta = _postprocess_safer_rsa(out_bytes)
         if safer_meta.get("safer_unwrapped") or safer_meta.get("ascii85_decoded"):
             out_bytes = safer_bytes
 
-        extra: Dict[str, Any] = {
+        extra2: Dict[str, Any] = {
             "operation": "decrypt_blocks",
             "used_d_from": d_from,
         }
-        extra.update(pkcs_meta)
-        extra.update(safer_meta)
-        return out_bytes, extra
+        extra2.update(pkcs_meta)
+        extra2.update(safer_meta)
+        return out_bytes, extra2
 
     def run_attack_suite() -> Tuple[Optional[bytes], Dict[str, Any]]:
         assert e is not None
