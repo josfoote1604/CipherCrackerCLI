@@ -1,0 +1,8 @@
+[2026-03-30 15:59:46] Server: hello world
+[2026-03-30 16:00:07] Client: hi
+[2026-03-30 16:09:36] Client: hello world
+[2026-03-30 16:09:44] Server: hi world
+[2026-03-30 16:12:52] Client: hello world
+[2026-03-30 16:12:59] Server: hi world
+[2026-03-30 16:14:12] Client: hi again
+[2026-03-30 16:14:18] Server: hello again

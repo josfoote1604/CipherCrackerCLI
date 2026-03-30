@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-03-30
+- Added HybridChat (`hybridchat.py`) supporting socket-based chat with RSA-wrapped AES-GCM encryption.
 - Added ElGamal CLI and engine with support for `auto`, `inspect`, `attack`, and `decrypt` modes.
 - Added EC-ElGamal CLI and engine supporting elliptic curve ElGamal with `auto`, `inspect`, `attack`, and `decrypt` modes.
 - Added targeted ElGamal solver (`targeted_a4_solver.py`) for specific challenge scenarios.

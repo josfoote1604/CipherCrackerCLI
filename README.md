@@ -22,6 +22,8 @@ The tool provides a command-line interface to work with common classical ciphers
   - RSA (textbook per-byte encrypt/decrypt, codebook decode, Wiener's attack, and keygen).
   - ElGamal (modular arithmetic, Legendre symbol analysis, bitstream decoding, and automated attack pipelines).
   - EC-ElGamal (Elliptic Curve ElGamal, small DLog recovery, and targeted plaintext searches).
+- **Hybrid Chat**:
+  - Socket-based chat using RSA for key exchange and AES-GCM for message confidentiality and integrity.
 
 ## Requirements
 
@@ -128,6 +130,25 @@ Optional flags:
 - `--max-attack-seconds N`: Time cap for attack mode.
 - `--best-out PATH` (EC-ElGamal only): Write only the best recovered secret/plaintext to PATH.
 
+### Hybrid Chat Commands
+
+The `chat` command facilitates a secure socket connection between a server and a client.
+
+- **Start a Chat Server**:
+  ```bash
+  ciphercracker chat --mode server --sec inputs/rsa/chat_server_sec.txt --port 9000
+  ```
+
+- **Start a Chat Client**:
+  ```bash
+  ciphercracker chat --mode client --pub inputs/rsa/chat_server_pub.txt --passphrase "mysecret" --port 9000
+  ```
+
+Optional flags:
+- `--host IP`: Specify the host (default: 127.0.0.1).
+- `--name NAME`: Set your display name.
+- `--save PATH`: Save a transcript of the conversation to PATH.
+
 ## Scripts
 
 The project defines the following entry points:
@@ -142,6 +163,7 @@ src/ciphercracker/
 |-- classical/          # Cipher implementations (mono/polyalphabetic)
 |-- core/               # Scoring, registry, and analysis logic
 |-- data/               # Language models and word lists
+|-- network/            # Hybrid chat (RSA + AES-GCM)
 |-- publickey/          # RSA, ElGamal, and EC-ElGamal helpers
 `-- cli.py              # CLI entry point and commands
 ```

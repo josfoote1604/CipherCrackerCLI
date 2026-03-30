@@ -782,6 +782,80 @@ def rsa(
         typer.echo(f"seckey: {r['sec_out']}")
 
 
+# ===========================================
+#                 HybridChat
+# ===========================================
+@app.command()
+def chat(
+    mode: str = typer.Option(..., "--mode", help="Chat mode: server | client"),
+    host: str = typer.Option("127.0.0.1", "--host", help="Host/IP to bind or connect to."),
+    port: int = typer.Option(9000, "--port", help="TCP port."),
+    pub: Optional[Path] = typer.Option(
+        None,
+        "--pub",
+        help="RSA public key file (required for client mode).",
+    ),
+    sec: Optional[Path] = typer.Option(
+        None,
+        "--sec",
+        help="RSA secret key file (required for server mode).",
+    ),
+    passphrase: Optional[str] = typer.Option(
+        None,
+        "--passphrase",
+        help="AES passphrase (required for client mode).",
+    ),
+    name: str = typer.Option("user", "--name", help="Display name in chat."),
+    save: Optional[Path] = typer.Option(
+        None,
+        "--save",
+        help="Optional transcript output file.",
+    ),
+):
+    """
+    Simple socket-based hybrid chat:
+    RSA wraps the AES setup, AES-GCM protects chat messages.
+    """
+    from ciphercracker.network.hybridchat import run_chat_client, run_chat_server
+
+    mode_l = mode.lower().strip()
+    valid_modes = {"server", "client"}
+    if mode_l not in valid_modes:
+        raise typer.BadParameter("Invalid mode. Use: server | client")
+
+    if mode_l == "server":
+        if sec is None:
+            raise typer.BadParameter("server mode requires --sec")
+        if not sec.is_file():
+            raise typer.BadParameter(f"Secret key file not found: {sec}")
+
+        run_chat_server(
+            host=host,
+            port=port,
+            sec_path=sec,
+            name=name,
+            save_path=save,
+        )
+        return
+
+    if pub is None:
+        raise typer.BadParameter("client mode requires --pub")
+    if passphrase is None or not passphrase.strip():
+        raise typer.BadParameter("client mode requires --passphrase")
+    if not pub.is_file():
+        raise typer.BadParameter(f"Public key file not found: {pub}")
+
+    run_chat_client(
+        host=host,
+        port=port,
+        pub_path=pub,
+        passphrase=passphrase,
+        name=name,
+        save_path=save,
+    )
+
+# ===========================================
+
 def main():
     app()
 
