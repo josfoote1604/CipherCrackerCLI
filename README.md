@@ -1,11 +1,11 @@
 # NOTICE
 
-- WORK IN PROGRESS: Last updated 03/04/2026.
+- WORK IN PROGRESS: Last updated 03/30/2026.
 - This project is a homelab project and is not intended for production use. 
 - This project has used AI/Coding Agents to help with the development process.
 
 # Version Number
-- 0.01.11
+- 0.01.2
 
 # CipherCracker CLI
 
@@ -18,7 +18,10 @@
 The tool provides a command-line interface to work with common classical ciphers and helper utilities, including:
 - **Monoalphabetic Ciphers**: Caesar, Affine, Atbash, and general Substitution.
 - **Polyalphabetic Ciphers**: Vigenere and Periodic Substitution.
-- **Public Key Helpers**: RSA (textbook per-byte encrypt/decrypt, codebook decode, Wiener's attack, and keygen).
+- **Public Key Helpers**:
+  - RSA (textbook per-byte encrypt/decrypt, codebook decode, Wiener's attack, and keygen).
+  - ElGamal (modular arithmetic, Legendre symbol analysis, bitstream decoding, and automated attack pipelines).
+  - EC-ElGamal (Elliptic Curve ElGamal, small DLog recovery, and targeted plaintext searches).
 
 ## Requirements
 
@@ -102,11 +105,35 @@ Optional flags:
 - `--preview N`: Max preview chars to print (0 = none).
 - `--max-attack-seconds N`: Time cap for attack mode.
 
+### ElGamal / EC-ElGamal Commands
+
+ElGamal and EC-ElGamal work with files. 
+
+- **ElGamal**: Key files are decimal integers: public keys are `p g b`, private keys are `x`. Ciphertext files are comma-separated pairs `halfmask,cipher`.
+- **EC-ElGamal**: Public keys contain `p A B G P` (and optional `N`). Secret keys contain `x`. Ciphertext files are comma-separated point pairs.
+
+- **Analyze/Attack ElGamal**:
+  ```bash
+  ciphercracker elgamal --mode auto --in inputs/elgamal/A3.txt --pub inputs/elgamal/A3_pubkey.txt
+  ```
+
+- **Analyze/Attack EC-ElGamal**:
+  ```bash
+  ciphercracker ecelgamal --mode auto --in inputs/elgamal/A4.txt --pub inputs/elgamal/A4_pubkey.txt
+  ```
+
+Optional flags:
+- `--limit-blocks N` (ElGamal) / `--limit-pairs N` (EC-ElGamal): Use only the first N tokens.
+- `--preview N`: Max preview chars to print.
+- `--max-attack-seconds N`: Time cap for attack mode.
+- `--best-out PATH` (EC-ElGamal only): Write only the best recovered secret/plaintext to PATH.
+
 ## Scripts
 
 The project defines the following entry points:
 - `ciphercracker`: Main CLI application.
-- `probe_key.py`: Quick RSA gcd probe for ciphertext blocks vs modulus.
+- `probe_key.py`: Quick RSA gcd probe.
+- `targeted_a4_solver.py`: Specialized solver for EC-ElGamal scenarios.
 
 ## Project Structure
 
@@ -114,8 +141,8 @@ The project defines the following entry points:
 src/ciphercracker/
 |-- classical/          # Cipher implementations (mono/polyalphabetic)
 |-- core/               # Scoring, registry, and analysis logic
-|-- data/               # Language models (e.g., english_quadgrams.txt)
-|-- publickey/          # RSA helpers and attacks
+|-- data/               # Language models and word lists
+|-- publickey/          # RSA, ElGamal, and EC-ElGamal helpers
 `-- cli.py              # CLI entry point and commands
 ```
 

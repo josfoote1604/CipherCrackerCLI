@@ -149,6 +149,468 @@ def crack(
 
 
 # ===========================================
+#               ElGamal
+# ===========================================
+@app.command()
+def elgamal(
+    inp: Optional[Path] = typer.Option(
+        None,
+        "--in",
+        "-i",
+        help="Path to ElGamal ciphertext file. Expected format: one 'halfmask,cipher' pair per line.",
+    ),
+    pub: Optional[Path] = typer.Option(
+        None,
+        "--pub",
+        "-p",
+        help="Path to ElGamal public key file containing p, g, and b.",
+    ),
+    sec: Optional[Path] = typer.Option(
+        None,
+        "--sec",
+        "-s",
+        help="Optional path to ElGamal secret key file containing x. Required for normal decrypt mode.",
+    ),
+    mode: str = typer.Option(
+        "auto",
+        "--mode",
+        help="ElGamal mode: auto | inspect | attack | decrypt",
+        show_default=True,
+    ),
+    out: Optional[Path] = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Optional output file path (report or recovered plaintext, depending on mode).",
+    ),
+    limit_blocks: int = typer.Option(
+        0,
+        "--limit-blocks",
+        help="Use only the first N ciphertext pairs (0 = all).",
+        show_default=True,
+    ),
+    preview: int = typer.Option(
+        400,
+        "--preview",
+        help="Max preview chars to print (0 = none).",
+        show_default=True,
+    ),
+    max_attack_seconds: int = typer.Option(
+        30,
+        "--max-attack-seconds",
+        help="Time cap for attack mode (seconds).",
+        show_default=True,
+    ),
+    encoding: str = typer.Option(
+        "utf-8",
+        "--encoding",
+        help="Text encoding for any recovered plaintext output.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Show full meta/debug output",
+    ),
+):
+    from ciphercracker.publickey.elgamal import (
+        elgamal_solve_files,
+        meta_summary as elgamal_meta_summary,
+    )
+
+    mode_l = mode.lower().strip()
+    valid_modes = {"auto", "inspect", "attack", "decrypt"}
+    if mode_l not in valid_modes:
+        raise typer.BadParameter(
+            f"Invalid mode '{mode}'. Use: auto | inspect | attack | decrypt"
+        )
+
+    if inp is None:
+        raise typer.BadParameter(f"{mode_l} requires --in")
+    if pub is None:
+        raise typer.BadParameter(f"{mode_l} requires --pub")
+    if mode_l == "decrypt" and sec is None:
+        raise typer.BadParameter("decrypt requires --sec")
+
+    if not inp.is_file():
+        raise typer.BadParameter(f"Input file not found: {inp}")
+    if not pub.is_file():
+        raise typer.BadParameter(f"Public key file not found: {pub}")
+    if sec is not None and not sec.is_file():
+        raise typer.BadParameter(f"Secret key file not found: {sec}")
+
+    try:
+        r = elgamal_solve_files(
+            inp_path=inp,
+            pub_path=pub,
+            sec_path=sec,
+            mode=mode_l,
+            out_path=out,
+            limit_blocks=limit_blocks,
+            preview_chars=preview,
+            max_attack_seconds=max_attack_seconds,
+            encoding=encoding,
+        )
+    except Exception as e:
+        raise typer.BadParameter(str(e))
+
+    typer.echo(f"cipher=elgamal  mode={r.get('mode', mode_l)}")
+
+    if r.get("notes"):
+        typer.echo(f"notes: {r['notes']}")
+
+    if isinstance(r.get("meta"), dict):
+        m_full = r["meta"]
+
+        if "blocks_used" in m_full and "blocks_total" in m_full:
+            typer.echo(
+                f"blocks: {m_full['blocks_used']}/{m_full['blocks_total']}  "
+                f"(limit_blocks={m_full.get('limit_blocks', 0)})"
+            )
+
+        if "p_bits" in m_full:
+            typer.echo(
+                f"keysize: ElGamal-{m_full['p_bits']}  "
+                f"safe_prime={m_full.get('safe_prime')}  "
+                f"group_mode={m_full.get('group_mode', m_full.get('subgroup', 'unknown'))}"
+            )
+
+        if "legendre_leak" in m_full:
+            typer.echo(f"legendre_leak: {m_full['legendre_leak']}")
+
+        if "private_key_present" in m_full:
+            typer.echo(f"private_key_present: {m_full['private_key_present']}")
+
+        if "printable_ratio" in m_full:
+            typer.echo(f"printable_ratio: {m_full['printable_ratio']}")
+
+        if "best_bit_decode_label" in m_full:
+            typer.echo(
+                f"best_bit_decode: {m_full['best_bit_decode_label']}  "
+                f"combo={m_full.get('best_bit_decode_score')}  "
+                f"bigram={m_full.get('best_bit_decode_bigram')}"
+            )
+
+        if "xor_best_key" in m_full:
+            typer.echo(
+                f"xor_sweep_best_key: {m_full['xor_best_key']}  "
+                f"combo={m_full.get('xor_best_combo')}  "
+                f"bigram={m_full.get('xor_best_bigram')}"
+            )
+
+        if "stage2_best_cipher" in m_full:
+            typer.echo(
+                f"stage2_best: source={m_full.get('stage2_best_source')}  "
+                f"cipher={m_full.get('stage2_best_cipher')}  "
+                f"key={m_full.get('stage2_best_key')}  "
+                f"combo={m_full.get('stage2_best_combo')}  "
+                f"conf={m_full.get('stage2_best_confidence')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-2 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage2_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage3_best_cipher" in m_full:
+            typer.echo(
+                f"stage3_best: parent={m_full.get('stage3_best_parent_cipher')}  "
+                f"cipher={m_full.get('stage3_best_cipher')}  "
+                f"key={m_full.get('stage3_best_key')}  "
+                f"combo={m_full.get('stage3_best_combo')}  "
+                f"conf={m_full.get('stage3_best_confidence')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-3 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage3_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage4_best_cipher" in m_full:
+            typer.echo(
+                f"stage4_best: parent={m_full.get('stage4_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage4_best_parent_cipher')}  "
+                f"transposition={m_full.get('stage4_best_transposition')}  "
+                f"cipher={m_full.get('stage4_best_cipher')}  "
+                f"key={m_full.get('stage4_best_key')}  "
+                f"combo={m_full.get('stage4_best_combo')}  "
+                f"conf={m_full.get('stage4_best_confidence')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-4 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage4_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage5_best_cipher" in m_full:
+            typer.echo(
+                f"stage5_best: parent={m_full.get('stage5_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage5_best_parent_cipher')}  "
+                f"route={m_full.get('stage5_best_route')}  "
+                f"cipher={m_full.get('stage5_best_cipher')}  "
+                f"key={m_full.get('stage5_best_key')}  "
+                f"combo={m_full.get('stage5_best_combo')}  "
+                f"conf={m_full.get('stage5_best_confidence')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-5 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage5_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage6_best_combo" in m_full:
+            typer.echo(
+                f"stage6_best: parent={m_full.get('stage6_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage6_best_parent_cipher')}  "
+                f"variant={m_full.get('stage6_best_variant')}  "
+                f"combo={m_full.get('stage6_best_combo')}  "
+                f"dict_coverage={m_full.get('stage6_best_dict_coverage')}  "
+                f"known_words={m_full.get('stage6_best_known_words')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-6 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage6_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage65_best_combo" in m_full:
+            typer.echo(
+                f"stage6_5_best: parent={m_full.get('stage65_best_parent_stage')}  "
+                f"upstream={m_full.get('stage65_best_parent_parent_stage')}  "
+                f"upstream_cipher={m_full.get('stage65_best_parent_parent_cipher')}  "
+                f"variant={m_full.get('stage65_best_variant')}  "
+                f"combo={m_full.get('stage65_best_combo')}  "
+                f"dict_coverage={m_full.get('stage65_best_dict_coverage')}  "
+                f"known_words={m_full.get('stage65_best_known_words')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-6.5 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage65_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage7_best_combo" in m_full:
+            typer.echo(
+                f"stage7_best: parent={m_full.get('stage7_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage7_best_parent_cipher')}  "
+                f"variant={m_full.get('stage7_best_variant')}  "
+                f"combo={m_full.get('stage7_best_combo')}  "
+                f"dict_coverage={m_full.get('stage7_best_dict_coverage')}  "
+                f"known_words={m_full.get('stage7_best_known_words')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-7 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage7_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage8_best_combo" in m_full:
+            typer.echo(
+                f"stage8_best: parent={m_full.get('stage8_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage8_best_parent_cipher')}  "
+                f"chunk_variant={m_full.get('stage8_best_chunk_variant')}  "
+                f"input_variant={m_full.get('stage8_best_input_variant')}  "
+                f"cipher={m_full.get('stage8_best_cipher')}  "
+                f"key={m_full.get('stage8_best_key')}  "
+                f"combo={m_full.get('stage8_best_combo')}  "
+                f"conf={m_full.get('stage8_best_confidence')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-8 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage8_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if "stage9_best_combo" in m_full:
+            typer.echo(
+                f"stage9_best: parent={m_full.get('stage9_best_parent_stage')}  "
+                f"parent_cipher={m_full.get('stage9_best_parent_cipher')}  "
+                f"dims={m_full.get('stage9_best_dims')}  "
+                f"perm={m_full.get('stage9_best_perm')}  "
+                f"mode={m_full.get('stage9_best_mode')}  "
+                f"combo={m_full.get('stage9_best_combo')}  "
+                f"trigram={m_full.get('stage9_best_trigram')}"
+            )
+            typer.echo("")
+            typer.echo(">>> BEST STAGE-9 PLAINTEXT CANDIDATE <<<")
+            typer.echo(m_full.get("stage9_best_plaintext_preview", ""))
+            typer.echo("")
+
+        if verbose:
+            typer.echo(f"meta: {m_full}")
+        else:
+            typer.echo(f"meta: {elgamal_meta_summary(m_full)}")
+
+    if r.get("plaintext"):
+        typer.echo(r["plaintext"])
+
+    if r.get("out_path"):
+        typer.echo(f"wrote: {r['out_path']}")
+
+
+
+# ===========================================
+#            Elliptic-Curve ElGamal
+# ===========================================
+@app.command()
+def ecelgamal(
+    inp: Optional[Path] = typer.Option(
+        None,
+        "--in",
+        "-i",
+        help="Path to EC-ElGamal ciphertext file. Expected point-pair order: [cipher,halfmask].",
+    ),
+    pub: Optional[Path] = typer.Option(
+        None,
+        "--pub",
+        "-p",
+        help="Path to EC-ElGamal public key file containing p, A, B, G, P, and optional N.",
+    ),
+    sec: Optional[Path] = typer.Option(
+        None,
+        "--sec",
+        "-s",
+        help="Optional path to EC-ElGamal secret key file containing x.",
+    ),
+    mode: str = typer.Option(
+        "auto",
+        "--mode",
+        help="EC-ElGamal mode: auto | inspect | attack | decrypt",
+        show_default=True,
+    ),
+    out: Optional[Path] = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Optional output path for the full report.",
+    ),
+    best_out: Optional[Path] = typer.Option(
+        None,
+        "--best-out",
+        help="Optional output path for only the best recovered plaintext/secret in reusable form.",
+    ),
+    limit_pairs: int = typer.Option(
+        0,
+        "--limit-pairs",
+        help="Use only the first N ciphertext pairs (0 = all).",
+        show_default=True,
+    ),
+    preview: int = typer.Option(
+        400,
+        "--preview",
+        help="Max preview chars to print (0 = none).",
+        show_default=True,
+    ),
+    max_attack_seconds: int = typer.Option(
+        20,
+        "--max-attack-seconds",
+        help="Time cap for attack mode (seconds).",
+        show_default=True,
+    ),
+    encoding: str = typer.Option(
+        "utf-8",
+        "--encoding",
+        help="Text encoding for recovered plaintext output.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Show full meta/debug output",
+    ),
+):
+    from ciphercracker.publickey.ecelgamal import (
+        ecelgamal_solve_files,
+        meta_summary as ecelgamal_meta_summary,
+    )
+
+    mode_l = mode.lower().strip()
+    valid_modes = {"auto", "inspect", "attack", "decrypt"}
+    if mode_l not in valid_modes:
+        raise typer.BadParameter(
+            f"Invalid mode '{mode}'. Use: auto | inspect | attack | decrypt"
+        )
+
+    if inp is None:
+        raise typer.BadParameter(f"{mode_l} requires --in")
+    if pub is None:
+        raise typer.BadParameter(f"{mode_l} requires --pub")
+    if mode_l == "decrypt" and sec is None:
+        raise typer.BadParameter("decrypt requires --sec")
+
+    if not inp.is_file():
+        raise typer.BadParameter(f"Input file not found: {inp}")
+    if not pub.is_file():
+        raise typer.BadParameter(f"Public key file not found: {pub}")
+    if sec is not None and not sec.is_file():
+        raise typer.BadParameter(f"Secret key file not found: {sec}")
+
+    try:
+        r = ecelgamal_solve_files(
+            inp_path=inp,
+            pub_path=pub,
+            sec_path=sec,
+            mode=mode_l,
+            out_path=out,
+            best_out_path=best_out,
+            limit_pairs=limit_pairs,
+            preview_chars=preview,
+            max_attack_seconds=max_attack_seconds,
+            encoding=encoding,
+        )
+    except Exception as e:
+        raise typer.BadParameter(str(e))
+
+    typer.echo(f"cipher=ecelgamal  mode={r.get('mode', mode_l)}")
+
+    if r.get("notes"):
+        typer.echo(f"notes: {r['notes']}")
+
+    if isinstance(r.get("meta"), dict):
+        m_full = r["meta"]
+
+        if "pairs_used" in m_full and "pairs_total" in m_full:
+            typer.echo(
+                f"pairs: {m_full['pairs_used']}/{m_full['pairs_total']}  "
+                f"(limit_pairs={m_full.get('limit_pairs', 0)})"
+            )
+
+        if "p_bits" in m_full:
+            typer.echo(f"curve_bits: {m_full['p_bits']}")
+
+        if "points_on_curve" in m_full:
+            typer.echo(f"points_on_curve: {m_full['points_on_curve']}")
+
+        if "secret_x" in m_full:
+            typer.echo(f"secret_x: {m_full['secret_x']}")
+
+        if "public_point_matches_xG" in m_full:
+            typer.echo(f"public_point_matches_xG: {m_full['public_point_matches_xG']}")
+
+        if "decrypted_positions" in m_full:
+            typer.echo(f"decrypted_positions: {m_full['decrypted_positions']}")
+
+        if "unknown_positions" in m_full:
+            typer.echo(f"unknown_positions: {m_full['unknown_positions']}")
+
+        if "targeted_found_solution" in m_full:
+            typer.echo(f"targeted_found_solution: {m_full['targeted_found_solution']}")
+
+        if "best_decode_label" in m_full:
+            typer.echo(
+                f"best_decode: {m_full['best_decode_label']}  "
+                f"printable_ratio={m_full.get('best_decode_printable_ratio')}  "
+                f"decoded_items={m_full.get('best_decode_items')}"
+            )
+
+        if verbose:
+            typer.echo(f"meta: {m_full}")
+        else:
+            typer.echo(f"meta: {ecelgamal_meta_summary(m_full)}")
+
+    if r.get("plaintext"):
+        typer.echo(r["plaintext"])
+
+    if r.get("out_path"):
+        typer.echo(f"wrote report: {r['out_path']}")
+
+    if r.get("best_out_path"):
+        typer.echo(f"wrote best result: {r['best_out_path']}")
+
+
+# ===========================================
 #                 RSA
 # ===========================================
 @app.command()
@@ -293,7 +755,7 @@ def rsa(
     if r.get("meta"):
         m_full = r["meta"]
 
-        # Keep the human-friendly “top lines”
+        # Keep the human-friendly "top lines"
         if "blocks_used" in m_full and "blocks_total" in m_full:
             typer.echo(
                 f"blocks: {m_full['blocks_used']}/{m_full['blocks_total']}  (limit_blocks={m_full.get('limit_blocks', 0)})"
