@@ -121,12 +121,21 @@ def _head_ascii(b: bytes, n: int = 32) -> str:
 
 
 def _preview_text(b: bytes, max_chars: int, encoding: str = "utf-8") -> str:
+    """
+    Preview bytes without losing information.
+    - Prefer latin-1 for raw symbol ciphers (1:1 mapping for 0..255).
+    - Fall back to user-selected encoding as provided.
+    """
     if max_chars <= 0:
         return ""
     try:
-        s = b.decode(encoding, errors="replace")
+        # latin-1 is "no-loss" for bytes->str (0..255).
+        s = b.decode("latin-1", errors="strict")
     except Exception:
-        s = "".join(chr(x) if 32 <= x <= 126 else "." for x in b)
+        try:
+            s = b.decode(encoding, errors="replace")
+        except Exception:
+            s = "".join(chr(x) if 32 <= x <= 126 else "." for x in b)
     return (s[:max_chars] + "...") if len(s) > max_chars else s
 
 
@@ -165,6 +174,65 @@ def _is_text_ext(p: Optional[Path]) -> bool:
     if p is None:
         return False
     return p.suffix.lower() in {".txt", ".md", ".csv", ".log"}
+
+
+# ============================================================
+#      CS241 symbol alphabet normalization (VERY conservative)
+# ============================================================
+
+def _looks_like_cs241_symbol_cipher(b: bytes) -> bool:
+    """
+    Heuristic guard:
+      - starts with ASCII '5''3' (the professor hint: "should start with 53")
+      - mostly printable
+      - contains lots of digits/punct typical of symbol mono-sub
+    """
+    if len(b) < 4:
+        return False
+    if not (b[0:1] == b"5" and b[1:2] == b"3"):
+        return False
+    pr = _printable_ratio(b[: min(len(b), 4000)])
+    if pr < 0.90:
+        return False
+
+    sample = b[: min(len(b), 2000)]
+    digit = sum(1 for x in sample if 48 <= x <= 57)
+    punct = sum(1 for x in sample if x in b"#()+*;:?-%[]")
+    alpha = sum(1 for x in sample if 65 <= x <= 90 or 97 <= x <= 122)
+
+    # Symbol ciphertext: many digits/punct, relatively low alpha.
+    return (digit + punct) >= 0.25 * len(sample) and alpha <= 0.20 * len(sample)
+
+
+def _cs241_symbol_normalize(b: bytes) -> Tuple[bytes, Dict[str, Any]]:
+    """
+    Some instructors distribute the CS241 'safer RSA' plaintext in a symbol alphabet like:
+        digits + # ) ( * ; : ? - + % [ ]
+    but certain provided plaintexts sometimes arrive with a/b/c instead of #/+/%.
+
+    If the blob looks like that CS241 symbol ciphertext, normalize:
+        a -> #
+        b -> +
+        c -> %
+
+    This is done ONLY under a strict guard to avoid corrupting normal English.
+    """
+    meta: Dict[str, Any] = {"cs241_symbol_normalized": False}
+
+    if not _looks_like_cs241_symbol_cipher(b):
+        return b, meta
+
+    # Only apply if it actually contains these placeholders AND lacks the expected symbols.
+    has_placeholders = any(x in b for x in (ord("a"), ord("b"), ord("c")))
+    has_expected = any(x in b for x in (ord("#"), ord("+"), ord("%")))
+    if not has_placeholders or has_expected:
+        return b, meta
+
+    trans = bytes.maketrans(b"abc", b"#+%")
+    out = b.translate(trans)
+    meta["cs241_symbol_normalized"] = True
+    meta["cs241_symbol_map"] = "a->#, b->+, c->%"
+    return out, meta
 
 
 # ============================================================
@@ -368,6 +436,7 @@ def _int_to_bytes_shift(m: int) -> bytes:
         m >>= 8
     return bytes(out)  # little-endian order (LSB first)
 
+
 def _int_to_bytes_shift_fixed(m: int, k_mod: int) -> bytes:
     """
     CS241-style extraction: repeatedly mask low 8 bits and shift right by 8.
@@ -380,6 +449,7 @@ def _int_to_bytes_shift_fixed(m: int, k_mod: int) -> bytes:
         out.append(tmp & 0xFF)
         tmp >>= 8
     return bytes(out)  # little-endian (LSB first)
+
 
 def _is_perfect_square(n: int) -> Tuple[bool, int]:
     if n < 0:
@@ -654,6 +724,7 @@ def _best_single_block_result(block: bytes) -> Tuple[bytes, Dict[str, Any]]:
     }
     return best_bytes, meta
 
+
 def _try_lastmile_decodes(b: bytes) -> Optional[bytes]:
     """
     Try common "armoring" decodes on already-mostly-printable blobs.
@@ -690,7 +761,6 @@ def _try_lastmile_decodes(b: bytes) -> Optional[bytes]:
         pass
 
     return None
-
 
 
 # ============================================================
@@ -1052,6 +1122,7 @@ def _try_wrapper_unwrap(secret: bytes, ct: bytes) -> Tuple[Optional[bytes], Dict
     meta["wrapper_success"] = True
     return best_pt, meta
 
+
 # ============================================================
 #                     Hint handling (phi or d)
 # ============================================================
@@ -1134,6 +1205,7 @@ def _rot47(b: bytes) -> bytes:
             out.append(x)
     return bytes(out)
 
+
 def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
     """
     If out_bytes:
@@ -1145,15 +1217,12 @@ def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
 
     PATCH: Skip ASCII85 decoding when the data is already the CS241-style
     plaintext (high printable ratio, starts with byte 53 decimal = 0x35 = '5').
-    ASCII85 would corrupt this into garbage.
     """
     meta: Dict[str, Any] = {}
 
-    # ── PATCH ──────────────────────────────────────────────────────────────────
     # Guard: if the bytes are already high-printable AND start with 0x35 (decimal
     # 53, ASCII '5'), this is the CS241 LE-extracted plaintext — do NOT attempt
-    # ASCII85 decode, which would corrupt it.  The professor's hint says the
-    # result "should start with 53"; that is decimal 53 = 0x35 = '5'.
+    # ASCII85 decode, which would corrupt it.
     if (
         len(out_bytes) >= 1
         and out_bytes[0] == 0x35          # decimal 53 = '5'
@@ -1163,7 +1232,6 @@ def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
         meta["safer_unwrapped"] = False
         meta["skipped_ascii85_cs241_plaintext"] = True
         return out_bytes, meta
-    # ── END PATCH ──────────────────────────────────────────────────────────────
 
     # Step 1: optional ASCII85 decode (armoring)
     decoded = _try_decode_ascii85(out_bytes)
@@ -1180,8 +1248,8 @@ def _postprocess_safer_rsa(out_bytes: bytes) -> Tuple[bytes, Dict[str, Any]]:
         return out_bytes, meta
 
     klen = out_bytes[1]
-    secret = out_bytes[2 : 2 + klen]
-    ct = out_bytes[2 + klen :]
+    secret = out_bytes[2: 2 + klen]
+    ct = out_bytes[2 + klen:]
 
     meta["safer_tag"] = "R"
     meta["safer_klen"] = int(klen)
@@ -1344,8 +1412,6 @@ def rsa_solve_files(
             "out_path": wrote,
         }
 
-
-
     # Token-based modes
     all_blocks = _read_int_tokens(cipher_path)
     blocks_total = len(all_blocks)
@@ -1404,10 +1470,15 @@ def rsa_solve_files(
         extra_meta: Optional[Dict[str, Any]] = None,
         plaintext_override: Optional[str] = None,
     ) -> Dict[str, Any]:
+        # --- normalize CS241 symbol alphabet if applicable ---
+        out_bytes, sym_meta = _cs241_symbol_normalize(out_bytes)
+
         m = dict(meta_base)
         m["effective_mode"] = effective_mode
         if extra_meta:
             m.update(extra_meta)
+        if sym_meta:
+            m.update(sym_meta)
 
         sample = out_bytes[: min(len(out_bytes), 20000)]
         m["output_bytes"] = len(out_bytes)
@@ -1423,9 +1494,8 @@ def rsa_solve_files(
         if out_path:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             if _is_text_ext(out_path):
-                # Write decoded text as-is; let replacement chars show if needed.
-                s = out_bytes.decode(encoding, errors="replace")
-                out_path.write_text(s, encoding=encoding, errors="ignore")
+                # IMPORTANT: write bytes exactly (no lossy decode/encode)
+                out_path.write_bytes(out_bytes)
             else:
                 out_path.write_bytes(out_bytes)
             wrote = str(out_path)
@@ -1501,23 +1571,17 @@ def rsa_solve_files(
 
             # Professor hint: "should start with 53 (decimal); if not, flip it"
             # Decimal 53 = 0x35 = ASCII '5'.
-            # Note: this is decimal 53, NOT hex 0x53.
             hinted_first = be if be[:1] == b"\x35" else rev
 
-            # ── PATCH: CS241 little-endian extraction ──────────────────────────
-            # The 'safer' RSA assignment encodes the message by masking the low
-            # 8 bits and shifting right by 8 repeatedly (CS241-style), which
-            # yields the bytes in little-endian order.
+            # CS241 little-endian extraction
             le_raw = _extract_bytes_cs241_le(ms[0], k_mod)
             le_stripped = le_raw.rstrip(b"\x00")
 
             # Fast path: if LE extraction starts with decimal 53 (= 0x35 = '5')
-            # AND is already high-printable, this IS the plaintext.  Return it
-            # immediately without running the pipeline, which would otherwise
-            # corrupt it via a spurious ASCII85 decode.
+            # AND is already high-printable, this IS the plaintext.
             if (
                 le_stripped
-                and le_stripped[0] == 53          # decimal 53 = 0x35 = ASCII '5'
+                and le_stripped[0] == 53
                 and _printable_ratio(le_stripped) >= 0.90
             ):
                 extra: Dict[str, Any] = {
@@ -1532,7 +1596,6 @@ def rsa_solve_files(
                     "single_score": round(_score_englishish(le_stripped), 4),
                 }
                 return le_stripped, extra
-            # ── END PATCH ──────────────────────────────────────────────────────
 
             candidates: List[Tuple[str, bytes]] = [
                 ("big", be),

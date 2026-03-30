@@ -782,6 +782,73 @@ def _targeted_4opt_polish(
 # Cracker
 # ----------------------------
 
+def _fix_rare_symbol_mapping(
+    ciphertext: str,
+    letters_meta,
+    positions,
+    cases,
+    mapping: list[str],
+    occ: list[list[int]],
+    *,
+    min_wb_delta: float = 1.0,
+) -> tuple[list[str], str]:
+    """
+    Post-processing pass for symbols appearing 0 or 1 times in the ciphertext.
+    These have near-zero quadgram impact, so wordbreak is the right signal.
+    For each rare position, tries all 25 swaps in isolation (not competing against
+    high-frequency swaps) and accepts if wordbreak improves by min_wb_delta.
+    Repeats until stable.
+    """
+    mapping = mapping[:]
+    pt_letters = _decrypt_letters_only(letters_meta, mapping)
+    rare = [i for i in range(26) if len(occ[i]) <= 1]
+
+    changed = True
+    while changed:
+        changed = False
+        cur_pt = _apply_to_fulltext(ciphertext, positions, cases, mapping, letters_meta)
+        cur_wb = _wordbreak_score_text(cur_pt)
+
+        for i in rare:
+            best_j = None
+            best_wb = cur_wb
+
+            for j in range(26):
+                if j == i:
+                    continue
+                mapping[i], mapping[j] = mapping[j], mapping[i]
+                for idx in occ[i]:
+                    pt_letters[idx] = mapping[i]
+                for idx in occ[j]:
+                    pt_letters[idx] = mapping[j]
+
+                wb = _wordbreak_score_text(
+                    _apply_to_fulltext(ciphertext, positions, cases, mapping, letters_meta)
+                )
+
+                mapping[i], mapping[j] = mapping[j], mapping[i]
+                for idx in occ[i]:
+                    pt_letters[idx] = mapping[i]
+                for idx in occ[j]:
+                    pt_letters[idx] = mapping[j]
+
+                if wb > best_wb + min_wb_delta:
+                    best_wb = wb
+                    best_j = j
+
+            if best_j is not None:
+                j = best_j
+                mapping[i], mapping[j] = mapping[j], mapping[i]
+                for idx in occ[i]:
+                    pt_letters[idx] = mapping[i]
+                for idx in occ[j]:
+                    pt_letters[idx] = mapping[j]
+                cur_wb = best_wb
+                changed = True
+
+    pt_full = _apply_to_fulltext(ciphertext, positions, cases, mapping, letters_meta)
+    return mapping, pt_full
+
 def crack_substitution_anneal(
     ciphertext: str,
     *,
@@ -803,6 +870,7 @@ def crack_substitution_anneal(
 
     occ = _build_occ(letters_meta)
     use_quad = get_quadgram_scorer() is not None
+    n_active_symbols = sum(1 for i in range(26) if occ[i])
 
     use_word_guidance = (n_letters < 260 and use_quad)
     word_w = 1.0 if use_word_guidance else 0.0
@@ -948,7 +1016,7 @@ def crack_substitution_anneal(
                     m3,
                     occ,
                     time_up_fn=time_up,
-                    top_k_letters=14,
+                    top_k_letters=26,
                     max_moves=80,
                     word_w=0.0,
                     wb_w=1.0,
@@ -1020,7 +1088,7 @@ def crack_substitution_anneal(
                     m3,
                     occ,
                     time_up_fn=time_up,
-                    top_k_letters=14,
+                    top_k_letters=26,
                     max_moves=80,
                     word_w=0.0,
                     wb_w=1.0,

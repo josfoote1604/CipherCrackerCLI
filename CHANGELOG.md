@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased - 2026-03-04
+## 2026-03-30
+- Added ElGamal CLI and engine with support for `auto`, `inspect`, `attack`, and `decrypt` modes.
+- Added EC-ElGamal CLI and engine supporting elliptic curve ElGamal with `auto`, `inspect`, `attack`, and `decrypt` modes.
+- Added targeted ElGamal solver (`targeted_a4_solver.py`) for specific challenge scenarios.
+- Expanded EC-ElGamal with specialized decoding (ASCII scalars, decimal digits, small DLog recovery).
+- Added new English word list `src/ciphercracker/data/english_words_stage6.txt` for enhanced scoring.
+- Improved RSA CLI with better hint handling and meta summaries.
+
+## 2026-03-04
 - RSA CLI now accepts `--hint` to derive `d` from phi(n) when only a public key is available; decrypt now forces public-key parsing when hint is given, tags hint usage/digit counts in meta, and the compact `meta_summary` tolerates more missing fields.
 - Added `--verbose` for full meta dumps; default output shows a compact `meta_summary`, stricter mode validation, and clearer key/mode error messages.
 - RSA engine hardened for single-block cases: CS241 little-endian fast path with decimal-53 check, ASCII85 skip when data is already printable, refined SaferRSA unwrap scoring/flag regex, and helper byte-extraction utilities.
